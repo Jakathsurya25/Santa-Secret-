@@ -1,0 +1,263 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Secret Santa, Sorted — Serverless stack with Amazon Cognito,
+  API Gateway HTTP API, AWS Lambda, and Amazon DynamoDB.
+
+Parameters:
+  StageName:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+  AllowedOrigin:
+    Type: String
+    Default: https://your-frontend-domain.example.com
+    AllowedPattern: '^https?://[^/]+$'
+    ConstraintDescription: Must be an exact http(s) origin without a trailing slash or path.
+    Description: Exact origin of your deployed React/Vite frontend (no trailing slash).
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Timeout: 20
+    MemorySize: 512
+
+Resources:
+  # -------------------------
+  # Amazon Cognito User Pool
+  # -------------------------
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub secret-santa-sorted-${StageName}-users
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      Schema:
+        - Name: name
+          AttributeDataType: String
+          Mutable: true
+          Required: true
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub secret-santa-sorted-${StageName}-web
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      PreventUserExistenceErrors: ENABLED
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      TokenValidityUnits:
+        IdToken: hours
+        AccessToken: hours
+        RefreshToken: days
+      IdTokenValidity: 1
+      AccessTokenValidity: 1
+      RefreshTokenValidity: 30
+
+  # -------------------------
+  # Amazon DynamoDB Tables
+  # -------------------------
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub sss-${StageName}-users
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+        - AttributeName: email
+          AttributeType: S
+        - AttributeName: cognitoSub
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: email-index
+          KeySchema:
+            - AttributeName: email
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+        - IndexName: cognitoSub-index
+          KeySchema:
+            - AttributeName: cognitoSub
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+
+  EventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub sss-${StageName}-events
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+        - AttributeName: inviteCode
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: inviteCode-index
+          KeySchema:
+            - AttributeName: inviteCode
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+
+  AssignmentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub sss-${StageName}-assignments
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: eventId
+          AttributeType: S
+        - AttributeName: giverId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: eventId
+          KeyType: HASH
+        - AttributeName: giverId
+          KeyType: RANGE
+
+  WishlistsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub sss-${StageName}-wishlists
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+        - AttributeName: eventId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: eventId-index
+          KeySchema:
+            - AttributeName: eventId
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+
+  # -------------------------
+  # API Gateway HTTP API
+  # -------------------------
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref StageName
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref AllowedOrigin
+        AllowHeaders:
+          - Authorization
+          - Content-Type
+        AllowMethods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+          - OPTIONS
+        AllowCredentials: true
+        MaxAge: 300
+
+  # -------------------------
+  # CloudWatch Log Group (cost control)
+  # -------------------------
+  ApiFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/secret-santa-sorted-api-${StageName}
+      RetentionInDays: 14
+
+  # -------------------------
+  # AWS Lambda API Function
+  # -------------------------
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: ApiFunctionLogGroup
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub secret-santa-sorted-api-${StageName}
+      CodeUri: ../server
+      Handler: src/lambda.handler
+      Environment:
+        Variables:
+          NODE_ENV: production
+          DATA_PROVIDER: dynamodb
+          AUTH_PROVIDER: cognito
+          CLIENT_URL: !Ref AllowedOrigin
+          DYNAMODB_TABLE_USERS: !Ref UsersTable
+          DYNAMODB_TABLE_EVENTS: !Ref EventsTable
+          DYNAMODB_TABLE_ASSIGNMENTS: !Ref AssignmentsTable
+          DYNAMODB_TABLE_WISHLISTS: !Ref WishlistsTable
+          COGNITO_USER_POOL_ID: !Ref UserPool
+          COGNITO_CLIENT_ID: !Ref UserPoolClient
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UsersTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AssignmentsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref WishlistsTable
+      Events:
+        RootProxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /
+            Method: ANY
+        ApiProxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /{proxy+}
+            Method: ANY
+
+Outputs:
+  ApiEndpoint:
+    Description: API Gateway base URL (set as VITE_API_URL when building the frontend)
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}
+  HealthCheckUrl:
+    Description: Health check endpoint to verify deployment
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}/api/health
+  CognitoUserPoolId:
+    Description: Amazon Cognito User Pool ID
+    Value: !Ref UserPool
+  CognitoClientId:
+    Description: Amazon Cognito App Client ID
+    Value: !Ref UserPoolClient
+  DynamoTables:
+    Description: Provisioned DynamoDB table names
+    Value: !Sub ${UsersTable}, ${EventsTable}, ${AssignmentsTable}, ${WishlistsTable}

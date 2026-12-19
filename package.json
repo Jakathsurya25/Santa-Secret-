@@ -1,0 +1,20 @@
+{
+  "name": "secret-santa-sorted",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Secret Santa, Sorted — modern gift exchange platform with FairDraw Engine, Dropout Recovery, Smart Wishlist, MongoDB local mode, and AWS Cognito/Lambda/API Gateway/DynamoDB readiness.",
+  "scripts": {
+    "install:all": "npm install --prefix server && npm install --prefix client",
+    "dev:server": "npm run dev --prefix server",
+    "dev:client": "npm run dev --prefix client",
+    "dev": "node scripts/dev.js",
+    "build": "npm run build --prefix client",
+    "start": "npm start --prefix server",
+    "seed": "npm run seed --prefix server",
+    "test": "npm test --prefix server"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
